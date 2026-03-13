@@ -1,0 +1,256 @@
+// =============================================================================
+// LineSmith - Prisma Schema
+// Sports Betting Parlay Analyzer
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// =============================================================================
+// Reference Data
+// =============================================================================
+
+model Sport {
+  id          String   @id @default(uuid())
+  key         String   @unique // e.g. "nba", "nfl", "epl", "la_liga"
+  displayName String   @map("display_name")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  // Relations
+  teams         Team[]
+  games         Game[]
+  analysisCaches AnalysisCache[]
+
+  @@map("sports")
+}
+
+model Team {
+  id           String   @id @default(uuid())
+  sportId      String   @map("sport_id")
+  name         String
+  abbreviation String
+  logoUrl      String?  @map("logo_url")
+  externalIds  Json     @default("{}") @map("external_ids") // {"espn": "8", "api_sports": "1234", "odds_api": "detroit_lions"}
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  // Relations
+  sport     Sport  @relation(fields: [sportId], references: [id])
+  homeGames Game[] @relation("HomeTeam")
+  awayGames Game[] @relation("AwayTeam")
+
+  @@unique([sportId, abbreviation])
+  @@index([sportId])
+  @@map("teams")
+}
+
+// =============================================================================
+// Core Domain
+// =============================================================================
+
+enum GameStatus {
+  scheduled
+  in_progress
+  final
+  cancelled
+  postponed
+
+  @@map("game_status")
+}
+
+model Game {
+  id            String     @id @default(uuid())
+  sportId       String     @map("sport_id")
+  homeTeamId    String     @map("home_team_id")
+  awayTeamId    String     @map("away_team_id")
+  commenceTime  DateTime   @map("commence_time")
+  status        GameStatus @default(scheduled)
+  homeScore     Int?       @map("home_score")
+  awayScore     Int?       @map("away_score")
+  season        String     // e.g. "2025-26" (NBA), "2025" (NFL), "2025-26" (EPL)
+  week          Int?       // NFL week number, null for other sports
+  externalIds   Json       @default("{}") @map("external_ids") // {"espn": "401584793", "odds_api": "abc123", "api_sports": "9876"}
+  metadata      Json       @default("{}") // Sport-specific data (quarter scores, overtime, etc.)
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+
+  // Relations
+  sport         Sport           @relation(fields: [sportId], references: [id])
+  homeTeam      Team            @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeam      Team            @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  oddsSnapshots OddsSnapshot[]
+  parlayLegs    ParlayLeg[]
+
+  // Indexes
+  @@index([sportId, commenceTime(sort: Desc)]) // "Recent NBA games" - the most common query
+  @@index([homeTeamId])
+  @@index([awayTeamId])
+  @@index([status]) // Partial index added via raw SQL migration for scheduled-only
+  @@index([externalIds], type: Gin) // JSONB lookup for deduplication during ingestion
+  @@map("games")
+}
+
+enum OddsMarket {
+  h2h     // Moneyline
+  spread  // Point spread / handicap
+  total   // Over/under
+
+  @@map("odds_market")
+}
+
+enum DataSource {
+  odds_api
+  espn
+  api_sports
+
+  @@map("data_source")
+}
+
+model OddsSnapshot {
+  id          String     @id @default(uuid())
+  gameId      String     @map("game_id")
+  bookmaker   String     // e.g. "draftkings", "fanduel", "betmgm"
+  market      OddsMarket
+  outcomeName String     @map("outcome_name") // Team name for h2h/spread, "Over"/"Under" for totals
+  price       Int        // American odds format: -150, +200, etc.
+  point       Decimal?   @db.Decimal(5, 1) // Spread number or total number, null for moneyline
+  snapshotAt  DateTime   @map("snapshot_at")
+  source      DataSource
+
+  // Relations
+  game Game @relation(fields: [gameId], references: [id])
+
+  // Indexes - snapshots are immutable, no updatedAt
+  @@index([gameId, market, bookmaker])
+  @@index([gameId, market, snapshotAt(sort: Desc)])
+  @@index([snapshotAt(sort: Desc)])
+  @@map("odds_snapshots")
+}
+
+// =============================================================================
+// User & Auth
+// =============================================================================
+
+model User {
+  id          String   @id @default(uuid())
+  email       String   @unique
+  displayName String?  @map("display_name")
+  avatarUrl   String?  @map("avatar_url")
+  provider    String   // "github", "google"
+  providerId  String   @map("provider_id")
+  preferences Json     @default("{}") // {"favorite_teams": [], "sportsbooks": [], "default_sport": "nba"}
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  parlays Parlay[]
+
+  @@unique([provider, providerId])
+  @@map("users")
+}
+
+// =============================================================================
+// Parlays & Analysis
+// =============================================================================
+
+enum ParlayStatus {
+  draft
+  analyzed
+  archived
+
+  @@map("parlay_status")
+}
+
+model Parlay {
+  id              String       @id @default(uuid())
+  userId          String       @map("user_id")
+  name            String?      // Optional user-defined name
+  status          ParlayStatus @default(draft)
+  totalImpliedOdds Decimal?    @map("total_implied_odds") @db.Decimal(10, 4)
+  grade           String?      // "A" through "F"
+  evScore         Decimal?     @map("ev_score") @db.Decimal(8, 4)
+  correlationRisk Decimal?     @map("correlation_risk") @db.Decimal(5, 4)
+  analysisSummary Json?        @map("analysis_summary") // Full analysis result blob
+  isPublic        Boolean      @default(false) @map("is_public")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  analyzedAt      DateTime?    @map("analyzed_at")
+
+  // Relations
+  user User        @relation(fields: [userId], references: [id])
+  legs ParlayLeg[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([isPublic]) // For public share links
+  @@map("parlays")
+}
+
+model ParlayLeg {
+  id                 String     @id @default(uuid())
+  parlayId           String     @map("parlay_id")
+  gameId             String     @map("game_id")
+  market             OddsMarket
+  selection          String     // Team name or "Over"/"Under"
+  point              Decimal?   @db.Decimal(5, 1) // Spread/total number
+  oddsAtCreation     Int        @map("odds_at_creation") // American odds when user added this leg
+  impliedProbability Decimal    @map("implied_probability") @db.Decimal(5, 4)
+  historicalHitRate  Decimal?   @map("historical_hit_rate") @db.Decimal(5, 4) // Filled by analysis
+  sampleSize         Int?       @map("sample_size") // How many historical data points
+  legGrade           String?    @map("leg_grade")
+  legEv              Decimal?   @map("leg_ev") @db.Decimal(8, 4)
+  createdAt          DateTime   @default(now()) @map("created_at")
+
+  // Relations
+  parlay Parlay @relation(fields: [parlayId], references: [id], onDelete: Cascade)
+  game   Game   @relation(fields: [gameId], references: [id])
+
+  @@index([gameId, market, selection]) // Analysis engine hot path
+  @@index([parlayId])
+  @@map("parlay_legs")
+}
+
+// =============================================================================
+// Analysis Cache
+// =============================================================================
+
+model AnalysisCache {
+  id             String     @id @default(uuid())
+  sportId        String     @map("sport_id")
+  market         OddsMarket
+  selectionType  String     @map("selection_type") // "favorite", "underdog", "over", "under", "home", "away"
+  oddsRangeLow   Int        @map("odds_range_low")   // Lower bound of odds bucket (American)
+  oddsRangeHigh  Int        @map("odds_range_high")  // Upper bound of odds bucket (American)
+  hitRate        Decimal    @map("hit_rate") @db.Decimal(5, 4)
+  sampleSize     Int        @map("sample_size")
+  avgClosingOdds Decimal    @map("avg_closing_odds") @db.Decimal(8, 2)
+  computedAt     DateTime   @map("computed_at")
+
+  // Relations
+  sport Sport @relation(fields: [sportId], references: [id])
+
+  @@index([sportId, market, selectionType, oddsRangeLow, oddsRangeHigh])
+  @@map("analysis_cache")
+}
+
+// =============================================================================
+// Ingestion Tracking
+// =============================================================================
+
+model IngestionLog {
+  id          String     @id @default(uuid())
+  source      DataSource
+  sportKey    String     @map("sport_key") // e.g. "nba", "nfl", "epl"
+  operation   String     // e.g. "backfill_games", "refresh_odds", "backfill_fixtures"
+  status      String     // "started", "completed", "failed"
+  recordCount Int?       @map("record_count")
+  metadata    Json       @default("{}") // {"date_range": "2025-01-01 to 2025-01-31", "error": "..."}
+  startedAt   DateTime   @map("started_at")
+  completedAt DateTime?  @map("completed_at")
+
+  @@index([source, sportKey, startedAt(sort: Desc)])
+  @@map("ingestion_logs")
+}
