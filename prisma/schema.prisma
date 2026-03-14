@@ -78,6 +78,8 @@ model Game {
   metadata      Json       @default("{}") // Sport-specific data (quarter scores, overtime, etc.)
   createdAt     DateTime   @default(now()) @map("created_at")
   updatedAt     DateTime   @updatedAt @map("updated_at")
+  source        DataSource @map("source")
+  sourceId      String     @map("source_id") 
 
   // Relations
   sport         Sport           @relation(fields: [sportId], references: [id])
@@ -85,13 +87,13 @@ model Game {
   awayTeam      Team            @relation("AwayTeam", fields: [awayTeamId], references: [id])
   oddsSnapshots OddsSnapshot[]
   parlayLegs    ParlayLeg[]
+  @@unique([source, sourceId])
 
   // Indexes
   @@index([sportId, commenceTime(sort: Desc)]) // "Recent NBA games" - the most common query
   @@index([homeTeamId])
   @@index([awayTeamId])
   @@index([status]) // Partial index added via raw SQL migration for scheduled-only
-  @@index([externalIds], type: Gin) // JSONB lookup for deduplication during ingestion
   @@map("games")
 }
 
