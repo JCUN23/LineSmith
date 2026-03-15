@@ -61,6 +61,19 @@ type ParsedGame = {
     awayScore: number | null;
 };
 
+const ESPN_TEAM_ALIASES: Record<string, string> = {
+    "NY": "NYK",
+    "GS": "GSW",
+    "SA": "SAS",
+    "NO": "NOP",
+    "UTAH": "UTA",
+    "WSH": "WAS",
+};
+
+function resolveAbbreviation(abbr: string): string {
+    return ESPN_TEAM_ALIASES[abbr] || abbr;
+}
+
 function parseEspnGames(data: EspnScoreboardData): ParsedGame[] {
     const games = data.events.map((event) => {
         const homeComp = event.competitions[0].competitors.find(c => c.homeAway === "home");
@@ -69,8 +82,8 @@ function parseEspnGames(data: EspnScoreboardData): ParsedGame[] {
             espnId: event.id,
             commenceTime: event.date,
             status: mapEspnStatus(event.status.type.name),
-            homeTeamAbbr: homeComp?.team.abbreviation || "",
-            awayTeamAbbr: awayComp?.team.abbreviation || "",
+            homeTeamAbbr: resolveAbbreviation(homeComp?.team.abbreviation || ""),
+            awayTeamAbbr: resolveAbbreviation(awayComp?.team.abbreviation || ""),
             homeScore: event.status.type.name === "STATUS_SCHEDULED" ? null : parseInt(homeComp?.score || "0"),
             awayScore: event.status.type.name === "STATUS_SCHEDULED" ? null : parseInt(awayComp?.score || "0")
         };
@@ -91,7 +104,9 @@ async function upsertGames(
         const homeTeamId = teamMap.get(game.homeTeamAbbr);
         const awayTeamId = teamMap.get(game.awayTeamAbbr);
         if (!homeTeamId || !awayTeamId) {
-            console.warn(`Skipping game ${game.espnId} due to missing team mapping`);
+            console.warn(
+                `Skipping game ${game.espnId} — missing team: home="${game.homeTeamAbbr}" away="${game.awayTeamAbbr}"`
+            );
             continue;
         }
         await prisma.game.upsert({
@@ -119,7 +134,7 @@ async function upsertGames(
                 awayTeamId,
                 homeScore: game.homeScore,
                 awayScore: game.awayScore,
-                season: "2025-26",
+                season,
             }
         });
         upsertedCount++;

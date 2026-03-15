@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/db";
+import { prisma } from "../db";
 import { fetchEspnScoreboard, parseEspnGames, upsertGames } from "./espn";
 
 type BackfillJobData = {
