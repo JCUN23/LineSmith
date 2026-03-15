@@ -1,5 +1,6 @@
 import { Queue, Worker } from "bullmq";
 import { processBackfillJob } from "./worker";
+import { processOddsRefresh } from "./odds";
 
 // Use a Redis connection string (BullMQ will create the IORedis instance internally)
 const redisUrl = process.env.REDIS_URL || "redis://localhost:6379";
@@ -48,4 +49,39 @@ export async function startBackfill(sportKey: string, sportPath: string, startDa
         season,
         stopDate,
     });
+}
+
+export const oddsQueue = new Queue("odds-refresh", { connection });
+
+export const oddsWorker = new Worker(
+    "odds-refresh",
+    async (job) => {
+        return await processOddsRefresh(job.data.sportKey);
+    },
+    { connection }
+);
+
+oddsWorker.on("completed", (job, result) => {
+    console.log(`✅ [odds] ${job.data.sportKey} — ${result.snapshotsSaved} saved, ${result.snapshotsSkipped} skipped`);
+});
+
+oddsWorker.on("failed", (job, err) => {
+    console.error(`❌ [odds] ${job?.data.sportKey} — ${err.message}`);
+});
+
+export async function startOddsRefresh() {
+    const sports = [
+        "basketball_nba",
+        // "americanfootball_nfl",
+        "soccer_epl",
+        "soccer_spain_la_liga",
+    ];
+
+    for (const sportKey of sports) {
+        await oddsQueue.add(
+            "refresh",
+            { sportKey },
+            { repeat: { every: 12 * 60 * 60 * 1000 } }  // every 12 hours
+        );
+    }
 }
